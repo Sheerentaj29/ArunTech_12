@@ -549,8 +549,9 @@ export function PmiReportFormView() {
       ? ` — rows were routed to their location tables${excelSummary.rows.some((r) => r.location.trim() === "") ? " (rows without a location went to the chosen table)" : ""}`
       : "";
     const extraNote = extraCols.length > 0 ? ` (+${extraCols.length} extra column${extraCols.length === 1 ? "" : "s"}: ${extraCols.join(", ")})` : "";
+    const footerNote = (excelSummary.footerRowsSkipped ?? 0) > 0 ? ` — footer/sign-off rows excluded: ${excelSummary.footerRowsSkipped}` : "";
     toast.success(
-      `Imported ${excelSummary.rows.length} row${excelSummary.rows.length === 1 ? "" : "s"} from ${excelSummary.fileName}${routed}${extraNote}`,
+      `Imported ${excelSummary.rows.length} row${excelSummary.rows.length === 1 ? "" : "s"} from ${excelSummary.fileName}${routed}${extraNote}${footerNote}`,
     );
 
     function toIsoDateLocal(v: string | undefined): string {
@@ -1206,6 +1207,15 @@ export function PmiReportFormView() {
                     <div className="mt-1 text-emerald-900/90">
                       Extra columns imported as their own table columns:{" "}
                       {excelSummary.extraColumns.join(", ")}
+                    </div>
+                  )}
+                  {(excelSummary.footerRowsSkipped ?? 0) > 0 && (
+                    <div className="mt-1 text-emerald-900/90">
+                      Footer / verification block excluded — {excelSummary.footerRowsSkipped} sheet
+                      row{excelSummary.footerRowsSkipped === 1 ? "" : "s"} below the table (Verified
+                      By, Approved By, signatures, stamps) {" "}
+                      were <span className="font-semibold">not</span> imported. The PMI Sign-Off
+                      section stays separate and unchanged.
                     </div>
                   )}
                   {excelSummary.missingColumns.length > 0 && (

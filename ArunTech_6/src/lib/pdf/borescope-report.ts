@@ -7,11 +7,13 @@
 //
 // Layout (the client's Borescope reference document, rendered in the
 // application's standard cover style):
-//   Page 1        — cover: header band, the information table (Report No.,
-//                   Date, Client, Location, Plant, Equipment No., Equipment
-//                   Description) and the Inspected By / Reviewed By /
-//                   Approved By sign-off table (Name / Designation /
-//                   Signature scan / Date).
+//   Page 1        — cover: header band, the COMPACT key-details grid —
+//                   2 rows × 3 label|value pairs: Report No. | Date |
+//                   Client, then Plant Location | Equipment No. |
+//                   Equipment Description (client redesign, 2026-12-30) —
+//                   and the Inspected By / Reviewed By / Approved By
+//                   sign-off table (Name / Designation / Signature scan /
+//                   Date).
 //   Page 2+       — TABLE OF CONTENTS, generated automatically: every main
 //                   section with dotted leaders and the EXACT page number
 //                   (two-pass generation — the reservation converges so
@@ -23,7 +25,11 @@
 //                   values) · 5 Photographs – Tube Layout (aspect-fitted) ·
 //                   6 Inspection Photographs (the general gallery, the
 //                   family's 6-per-page 2×3 image grid with automatic
-//                   "Figure N" captions). The former per-tube "Borescope
+//                   "Figure N" captions — the heading always prints
+//                   TOGETHER with its first photograph row) · 7
+//                   Certificates (ONE certificate per page, each directly
+//                   under its own "Certificate N" heading, aspect-fitted
+//                   to the page). The former per-tube "Borescope
 //                   Report — Tube Sections" section was REMOVED at the
 //                   client's request (2026-12-21) — no blank space or ToC
 //                   gap remains where it used to print.
@@ -438,8 +444,6 @@ async function renderBorescopeReportPdf(
   // ═══ COVER — information table + sign-off (all values from the form) ═══
   {
     y += COVER.titleGap - 10;
-    const labelW = COVER.labelW;
-    const valueW = USABLE_W - labelW;
     const dash = (v: string | null | undefined) =>
       (v ?? "").trim() ? String(v).trim() : "—";
     // CLIENT CORRECTION: the separate "Location" row is gone — the header
@@ -449,51 +453,102 @@ async function renderBorescopeReportPdf(
       .map((s) => (s ?? "").trim())
       .filter(Boolean)
       .join(" · ");
-    const infoRows: Array<[string, string]> = [
-      ["Report No.", dash(report.reportNumber)],
-      ["Date", fmtReportDateDMY(report.inspectionDate)],
-      ["Client", dash(report.client.name)],
-      ["Plant Location", dash(plantLocation)],
-      ["Equipment No.", dash(state.tubeDetails.equipmentNo)],
-      ["Equipment Description", dash(state.tubeDetails.equipmentDescription)],
-    ];
-    for (const [label, value] of infoRows) {
-      const labelLines = wrapCell(doc, label, labelW - 2 * cellPad, FONT_BOLD, FONT_SIZE_TABLE);
-      const valueLines = wrapCell(doc, value, valueW - 2 * cellPad, FONT_REGULAR, FONT_SIZE_TABLE);
-      const rowH = Math.max(COVER.rowH, Math.max(labelLines.length, valueLines.length) * lineH + 2 * cellPad);
-      doc.rect(MARGIN, y, labelW, rowH).fillAndStroke(LIGHT_BLUE_FILL, TABLE_BORDER);
-      doc.rect(MARGIN + labelW, y, valueW, rowH).stroke(TABLE_BORDER);
-      doc.font(FONT_BOLD).fontSize(FONT_SIZE_TABLE).fillColor("#000");
-      let ly = y + (rowH - labelLines.length * lineH) / 2 + 1;
-      for (const ln of labelLines) {
-        doc.text(ln, MARGIN + cellPad, ly, { width: labelW - 2 * cellPad, lineBreak: false });
-        ly += lineH;
+    // CLIENT LAYOUT CORRECTION (2026-12-30, second pass): the six key
+    // details print as a 4-COLUMN × 3-ROW table — two label|value pairs per
+    // row, the four columns aligned across all three rows:
+    //   Row 1: Report No. | <value> | Date | <value>
+    //   Row 2: Client | <value> | Plant Location | <value>
+    //   Row 3: Equipment No. | <value> | Equipment Description | <value>
+    // Column widths sized for the longer values (Client, Equipment
+    // Description); long values wrap INSIDE their own cell and the row
+    // height grows with the wrapped lines — cells never overlap. The values
+    // keep their existing sources — the report header fields (Report No. /
+    // Date), the Client and Plant Location selects and the Tube Details
+    // inputs (Equipment No. / Equipment Description) — so the filling form,
+    // the review screen and this PDF stay in step and no field is added or
+    // removed.
+    {
+      // Column widths (pt): label1 | value1 | label2 | value2 — value2 is
+      // the widest so long Equipment Description values wrap readably.
+      const colL1 = 100;
+      const colV1 = 135;
+      const colL2 = 105;
+      const colV2 = USABLE_W - colL1 - colV1 - colL2;
+      const colWidths = [colL1, colV1, colL2, colV2];
+      const gridRows: Array<Array<[string, string]>> = [
+        [
+          ["Report No.", dash(report.reportNumber)],
+          ["Date", fmtReportDateDMY(report.inspectionDate)],
+        ],
+        [
+          ["Client", dash(report.client.name)],
+          ["Plant Location", dash(plantLocation)],
+        ],
+        [
+          ["Equipment No.", dash(state.tubeDetails.equipmentNo)],
+          ["Equipment Description", dash(state.tubeDetails.equipmentDescription)],
+        ],
+      ];
+      for (const pairs of gridRows) {
+        // Per-row measurement: pair 0 → columns [L1, V1], pair 1 → [L2, V2].
+        const measured = pairs.map(([l, v], p) => ({
+          labelLines: wrapCell(doc, l, colWidths[p * 2] - 2 * cellPad, FONT_BOLD, FONT_SIZE_TABLE),
+          valueLines: wrapCell(doc, v, colWidths[p * 2 + 1] - 2 * cellPad, FONT_REGULAR, FONT_SIZE_TABLE),
+        }));
+        const rowH = Math.max(
+          COVER.rowH,
+          ...measured.map((m) => Math.max(m.labelLines.length, m.valueLines.length) * lineH + 2 * cellPad),
+        );
+        let x = MARGIN;
+        for (let p = 0; p < pairs.length; p++) {
+          const [label, value] = pairs[p];
+          const { labelLines, valueLines } = measured[p];
+          const lw = colWidths[p * 2];
+          const vw = colWidths[p * 2 + 1];
+          // Label cell (the family's light-blue fill) then its value cell —
+          // identical widths in the same column of every row.
+          doc.rect(x, y, lw, rowH).fillAndStroke(LIGHT_BLUE_FILL, TABLE_BORDER);
+          doc.font(FONT_BOLD).fontSize(FONT_SIZE_TABLE).fillColor("#000");
+          let ly = y + (rowH - labelLines.length * lineH) / 2 + 1;
+          for (const ln of labelLines) {
+            doc.text(ln, x + cellPad, ly, { width: lw - 2 * cellPad, lineBreak: false });
+            ly += lineH;
+          }
+          doc.rect(x + lw, y, vw, rowH).stroke(TABLE_BORDER);
+          doc.font(FONT_REGULAR).fontSize(FONT_SIZE_TABLE).fillColor("#000");
+          ly = y + (rowH - valueLines.length * lineH) / 2 + 1;
+          for (const ln of valueLines) {
+            doc.text(ln, x + lw + cellPad, ly, { width: vw - 2 * cellPad, align: "left", lineBreak: false });
+            ly += lineH;
+          }
+          doc.fillColor("#000");
+          x += lw + vw;
+        }
+        y += rowH;
       }
-      doc.font(FONT_REGULAR).fontSize(FONT_SIZE_TABLE).fillColor("#000");
-      ly = y + (rowH - valueLines.length * lineH) / 2 + 1;
-      for (const ln of valueLines) {
-        doc.text(ln, MARGIN + labelW + cellPad, ly, { width: valueW - 2 * cellPad, align: "left", lineBreak: false });
-        ly += lineH;
-      }
-      doc.fillColor("#000");
-      y += rowH;
     }
 
     // ── PRIMARY INSPECTION IMAGE — the dedicated primary-image location on
-    //    the cover. ONLY an image explicitly uploaded as the Primary
-    //    Inspection Image (category PRIMARY) prints here — never a general
-    //    Inspection Photographs gallery image, and the primary image itself
-    //    never appears inside that gallery (the gallery prints only its own
-    //    PHOTO-category photographs). Centred in the available space, aspect
-    //    preserved, never stretched or cropped. A bordered placeholder keeps
-    //    the layout balanced when none was uploaded. The user-entered caption
-    //    prints in the label strip when one was typed.
+    //    the cover, IMMEDIATELY BELOW the report-details table with clear
+    //    spacing so the section never crowds the report header (client
+    //    layout correction, 2026-12-30). ONLY an image explicitly uploaded
+    //    as the Primary Inspection Image (category PRIMARY) prints here —
+    //    never a general Inspection Photographs gallery image, and the
+    //    primary image itself never appears inside that gallery (the
+    //    gallery prints only its own PHOTO-category photographs). The image
+    //    is CENTRED horizontally within the page — equal left/right margins
+    //    — and balanced vertically inside the band, aspect ratio preserved,
+    //    never stretched, cropped or distorted, always inside the page
+    //    margins. A bordered placeholder keeps the layout balanced when
+    //    none was uploaded. The user-entered caption prints centred in the
+    //    strip above the image.
     {
       const coverPhotoRec = photosIn("PRIMARY")[0] ?? null;
       const coverPhotoBuf = coverPhotoRec ? await loadPhoto(coverPhotoRec.id) : null;
       const coverCaption = (coverPhotoRec?.caption ?? "").trim();
       const PHOTO_BAND_H = 236;
-      const bandTop = y + 6;
+      // Clear, balanced spacing between the details table and this section.
+      const bandTop = y + 20;
       doc.rect(MARGIN, bandTop, USABLE_W, PHOTO_BAND_H).stroke("#cbd5e1");
       if (coverPhotoBuf) {
         try {
@@ -801,7 +856,6 @@ async function renderBorescopeReportPdf(
     let figNo = 0; // continuous automatic "Figure N" numbering
     const galleryRecs = photosIn("PHOTO");
     if (galleryRecs.length > 0) {
-      sectionHeading(nextSectionNo(), "Inspection Photographs");
       // Smaller than the legacy full-page grid: a fixed row height well below
       // the page-distributed maximum so the photographs read at the reference
       // size. Two columns, three rows per page → six photographs per page.
@@ -809,6 +863,14 @@ async function renderBorescopeReportPdf(
       const GAP_Y = 16;
       const CAPTION_H = PHOTO_GRID.captionStripH; // 36 — "Figure N" strip
       const ROW_H = 168;                           // smaller reference row height
+      // CLIENT CORRECTION (2026-12-30): the heading must never sit alone at
+      // the bottom of a page — the "Inspection Photographs" heading and its
+      // FIRST photograph row always print TOGETHER. When the remaining page
+      // space cannot hold both, the whole section moves to the next page.
+      if (y + HEADING.advance + HEADING.tableGap + ROW_H > CONTENT_BOTTOM) {
+        y = addBorescopePage();
+      }
+      sectionHeading(nextSectionNo(), "Inspection Photographs");
       const cellW = Math.floor((USABLE_W - GAP_X) / 2);
       const photoBoxH = ROW_H - CAPTION_H;
       const galleryBufs: Array<Buffer | null> = await Promise.all(
@@ -864,71 +926,67 @@ async function renderBorescopeReportPdf(
     }
   }
 
-  // ═══ CERTIFICATES — uploaded certificate images, two per row with the
-  // automatic "Certificate N" label above each one (the same gallery
-  // layout as the inspection photographs). Nothing prints when no
-  // certificate was uploaded (no blank page). ───
+  // ═══ CERTIFICATES — CLIENT REDESIGN (2026-12-30): ONE certificate per
+  // page. Every uploaded certificate prints on its OWN page, directly
+  // under its own "Certificate N" heading, scaled proportionally with the
+  // aspect ratio preserved (never stretched, cropped or distorted) to fit
+  // the available page area — a certificate can never overflow onto a
+  // second page, and no blank or duplicate certificate pages appear. The
+  // first certificate prints directly under the section heading when the
+  // heading, the label and a minimum certificate height still fit on the
+  // current page; every following certificate starts on a fresh page.
+  // Nothing prints when no certificate was uploaded (no blank page). ───
   {
-    let certNo = 0;
     const certRecs = photosIn("CERTIFICATE");
     if (certRecs.length > 0) {
+      const CERT_LABEL_H = HEADING.advance + HEADING.tableGap;
+      // A certificate renders at a useful size: when the remaining space on
+      // the current page cannot hold the section heading, the certificate
+      // label and at least this height, the whole section starts on a fresh
+      // page — the heading is never orphaned and Certificate 1 always gets
+      // its designated page.
+      const CERT_MIN_H = 300;
+      if (y + HEADING.advance + CERT_LABEL_H + CERT_MIN_H > CONTENT_BOTTOM) {
+        y = addBorescopePage();
+      }
       sectionHeading(nextSectionNo(), "Certificates");
-      const GAP_X = 14;
-      const GAP_Y = 16;
-      const CAPTION_H = PHOTO_GRID.captionStripH;
-      const ROW_H = 200;
-      const cellW = Math.floor((USABLE_W - GAP_X) / 2);
-      const photoBoxH = ROW_H - CAPTION_H;
       const certBufs: Array<Buffer | null> = await Promise.all(
         certRecs.map((p) => loadPhoto(p.id)),
       );
-      const drawCertRow = (group: typeof certRecs, rowTop: number, firstIndex: number): void => {
-        group.forEach((photo, g) => {
-          const px = MARGIN + g * (cellW + GAP_X);
-          certNo += 1;
-          drawPhotoCell(
-            doc,
-            photo as unknown as Parameters<typeof drawPhotoCell>[1],
-            px, rowTop, cellW, photoBoxH,
-            FONT_REGULAR,
-            certBufs[firstIndex + g],
-            {
-              figureNo: certNo,
-              figureWord: "Certificate",
-              hideFilenameFallback: true,
-              captionStripH: CAPTION_H,
-              combinedBorder: true,
-              centeredCaption: true,
-            },
-          );
-        });
-      };
-      let idx = 0;
-      let rowsLeft = Math.max(
-        0,
-        Math.floor((CONTENT_BOTTOM - y + GAP_Y) / (ROW_H + GAP_Y)),
-      );
-      while (idx < certRecs.length && rowsLeft >= 1) {
-        const group = certRecs.slice(idx, idx + 2);
-        drawCertRow(group, y, idx);
-        idx += group.length;
-        y += ROW_H + GAP_Y;
-        rowsLeft -= 1;
-      }
-      while (idx < certRecs.length) {
-        addBorescopePage();
-        let fit = Math.max(
-          0,
-          Math.floor((CONTENT_BOTTOM - y + GAP_Y) / (ROW_H + GAP_Y)),
-        );
-        while (idx < certRecs.length && fit >= 1) {
-          const group = certRecs.slice(idx, idx + 2);
-          drawCertRow(group, y, idx);
-          idx += group.length;
-          y += ROW_H + GAP_Y;
-          fit -= 1;
+      for (let i = 0; i < certRecs.length; i++) {
+        const buf = certBufs[i];
+        // Every certificate AFTER the first starts on its own fresh page.
+        if (i > 0) {
+          y = addBorescopePage();
         }
-        if (idx < certRecs.length) continue;
+        // The certificate's own heading — the certificate prints directly
+        // below it, complete, on this same page.
+        doc.font(FONT_BOLD).fontSize(FONT_SIZE_SUB).fillColor("#000");
+        doc.text(`Certificate ${i + 1}`, MARGIN, y, { width: USABLE_W, lineBreak: false });
+        doc.fillColor("#000");
+        y += CERT_LABEL_H;
+        if (!buf) {
+          // Unreadable file — say so instead of inventing content.
+          doc.font(FONT_ITALIC).fontSize(FONT_SIZE_BODY).fillColor(CONTENT_TEXT);
+          doc.text("The certificate file could not be read.", MARGIN, y + 4, {
+            width: USABLE_W,
+            lineBreak: false,
+          });
+          doc.fillColor("#000");
+          y += 30;
+          continue;
+        }
+        // Fit inside the remaining page area — aspect preserved, centred,
+        // complete (no cropping), never crossing the page ceiling.
+        const dims = imageSize(buf, doc);
+        const availH = Math.max(CERT_MIN_H, CONTENT_BOTTOM - y - 8);
+        const fit = dims.w > 0 && dims.h > 0
+          ? fitBox(dims.w, dims.h, USABLE_W - 8, availH)
+          : { w: USABLE_W - 8, h: availH * 0.6 };
+        const imgY = y + 4;
+        doc.rect(MARGIN, imgY, USABLE_W, fit.h + 8).stroke(TUBE_LAYOUT.border);
+        doc.image(buf, MARGIN + (USABLE_W - fit.w) / 2, imgY + 4, { width: fit.w, height: fit.h });
+        y = imgY + fit.h + 8 + 14;
       }
       y += 8;
     }

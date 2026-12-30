@@ -70,6 +70,8 @@ export interface PmiExcelSheetInfo {
   headerRow: number;
   /** Number of data rows imported from this sheet. */
   rowCount: number;
+  /** Footer / sign-off rows excluded from this sheet (not imported). */
+  footerRowsSkipped: number;
 }
 
 export interface PmiExcelSummary {
@@ -100,6 +102,11 @@ export interface PmiExcelSummary {
   /** True when rows carry a location (Location column or per-sheet names)
       and will be routed into location tables by the editor. */
   locationMapped: boolean;
+  /** Sheet rows NOT imported because they belong to the footer / sign-off
+      block below the table (Verified By, Approved By, signatures, stamps,
+      page footers). The sign-off section of the report is never filled
+      from these — it stays separate and unchanged. */
+  footerRowsSkipped: number;
   rows: PmiExcelRow[];
 }
 
@@ -253,6 +260,85 @@ const HEADER_SCAN_ROWS = 15;
 /** Generic sheet names never become a location table on their own. */
 const GENERIC_SHEET_NAME = /^sheet\s*\d*$/i;
 
+// ── Sign-off / footer rows below the table ───────────────────────────────
+// The PMI table's data area ENDS at the first sign-off line. Everything
+// from that line down — names, designations, dates, stamps, page footers —
+// is footer / verification information and must NEVER become a table row,
+// even when the block sits immediately below the last genuine data row.
+const SIGNOFF_LABELS = new Set([
+  "verifiedby",
+  "authorisedby",
+  "authorizedby",
+  "approvedby",
+  "inspectedby",
+  "testedby",
+  "checkedby",
+  "witnessedby",
+  "reviewedby",
+  "signedby",
+  "examinedby",
+  "countersignedby",
+  "countersigned",
+  "authorisedsignature",
+  "authorizedsignature",
+  "authorisedsignatory",
+  "authorizedsignatory",
+  "signatory",
+  "signature",
+  "signatures",
+  "signed",
+  "stamp",
+  "companystamp",
+  "rubberstamp",
+  "initials",
+  "seal",
+  "certifiedby",
+  "certification",
+]);
+
+/** Normalized sign-off key — like normHeader plus colons (fullwidth too)
+    and ampersands, so "Verified By:" → "verifiedby". */
+function normSignOff(h: unknown): string {
+  return String(h ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/[\s._\-()%:：&/|]/g, "");
+}
+
+/** True when ONE cell looks like a sign-off / footer label: an exact
+    "… By" / signature / stamp label (optionally with an inline value after
+    a colon or dash — "Verified By: John"), a "Signature of …" phrasing, or
+    a page footer ("Page 1 of 2"). Genuine table values (job numbers,
+    descriptions, alloy readings) never match. */
+function isSignOffCell(v: unknown): boolean {
+  const s = String(v ?? "").trim();
+  if (s === "" || s.length > 120) return false;
+  // Page footer — "Page 1 of 2" / "1 / 2" / "Page 3/5".
+  if (/^(page\s*)?\d+\s*(of|\/)\s*\d+$/i.test(s)) return true;
+  const n = normSignOff(s);
+  if (n === "") return false;
+  if (SIGNOFF_LABELS.has(n)) return true;
+  if (n.startsWith("signatureof") || n.startsWith("signof")) return true;
+  // "Label: value" / "Label – value" / "Signature / Name" — test each
+  // candidate label part (before a colon, dash, slash or pipe).
+  const cutAt = [s.indexOf(":"), s.indexOf("–"), s.indexOf("—"), s.indexOf("/"), s.indexOf("|")].filter(
+    (i) => i > 0,
+  );
+  for (const i of cutAt) {
+    const label = normSignOff(s.slice(0, i));
+    if (label !== "" && SIGNOFF_LABELS.has(label)) return true;
+    if (label.startsWith("signatureof") || label.startsWith("signof")) return true;
+  }
+  return false;
+}
+
+/** True when ANY cell of the row is a sign-off / footer label — the row
+    marks the END of the importable table data. */
+function isSignOffRow(row: unknown[]): boolean {
+  for (const c of row) if (isSignOffCell(c)) return true;
+  return false;
+}
+
 // ── Report-information fields above the table ────────────────────────────
 // "Label: value" / "Label — value" / "Label value" rows above the located
 // header row fill the report information block. Keys are form-state field
@@ -347,6 +433,7 @@ interface SheetParse {
   extraColumns: string[];
   removedColumnHits: string[];
   locationMapped: boolean;
+  footerRowsSkipped: number;
 }
 
 /** Field matches of ONE row: column → field, INCLUDING repeated field
@@ -414,7 +501,16 @@ function parseSheet(grid: unknown[][], activeElements: string[]): SheetParse | n
       { map: resolveUnique(rowMap), rows: 1 },
     ];
     if (r + 1 < grid.length) {
-      candidates.push({ map: mergeHeaderRows(rowMap, rowFieldMap(grid[r + 1] ?? [])), rows: 2 });
+      // A band candidate is only considered when its TOP row actually
+      // binds a known header field (the merged "ALLOY CONTENT (%)" cell
+      // does). Rows that bind nothing are report-information lines
+      // ("Customer:", "Date:" …) — never a header band. Without this
+      // guard a label row directly above the header merges into the band
+      // candidate and steals the header position, losing the header-info
+      // parsing of that row.
+      if (rowMap.size > 0) {
+        candidates.push({ map: mergeHeaderRows(rowMap, rowFieldMap(grid[r + 1] ?? [])), rows: 2 });
+      }
     }
     for (const cand of candidates) {
       const score = mapScore(cand.map);
@@ -475,8 +571,20 @@ function parseSheet(grid: unknown[][], activeElements: string[]): SheetParse | n
 
   // ── Data rows below the header (both rows of a merged band) ──
   const rows: PmiExcelRow[] = [];
+  let footerRowsSkipped = 0;
   for (let r = headerIdx + headerRowsUsed; r < grid.length; r++) {
     const row = grid[r] ?? [];
+    // ── Sign-off / footer STOP: the first verification line below the
+    //    table ("Verified By", "Approved By", "Tested By", "Inspected By",
+    //    a signature / stamp line, a page footer …) marks the END of the
+    //    genuine table data. The whole block — labels, names,
+    //    designations, sign-off dates, stamps — is excluded from the
+    //    import; no empty or unwanted rows are created for it. The PMI
+    //    Sign-Off section of the report stays separate and unchanged. ──
+    if (isSignOffRow(row)) {
+      footerRowsSkipped = grid.length - r;
+      break;
+    }
     const jobNo = colByField.has("jobno") ? cellToStr(row[colByField.get("jobno") as number]) : "";
     const heatNo = colByField.has("heatno") ? cellToStr(row[colByField.get("heatno") as number]) : "";
     const description =
@@ -517,6 +625,7 @@ function parseSheet(grid: unknown[][], activeElements: string[]): SheetParse | n
     extraColumns: extraLabels,
     removedColumnHits,
     locationMapped: colByField.has("location"),
+    footerRowsSkipped,
   };
 }
 
@@ -594,6 +703,7 @@ export async function importPmiExcelFile(
   const extraColumns: string[] = [];
   let removedColumnHits: string[] = [];
   let anyLocationMapped = false;
+  let footerRowsSkipped = 0;
 
   for (const p of parsed) {
     // Sheet name becomes the row location when the sheet itself has no
@@ -603,7 +713,13 @@ export async function importPmiExcelFile(
     for (const r of p.rows) {
       rows.push({ ...r, location: r.location.trim() !== "" ? r.location : sheetAsLocation });
     }
-    sheets.push({ name: p.name, headerRow: p.headerIdx + 1, rowCount: p.rows.length });
+    footerRowsSkipped += p.footerRowsSkipped;
+    sheets.push({
+      name: p.name,
+      headerRow: p.headerIdx + 1,
+      rowCount: p.rows.length,
+      footerRowsSkipped: p.footerRowsSkipped,
+    });
     for (const mc of p.mappedColumns) if (!mappedColumns.includes(mc)) mappedColumns.push(mc);
     for (const ec of p.extraColumns) if (!extraColumns.includes(ec)) extraColumns.push(ec);
     for (const rc of p.removedColumnHits) if (!removedColumnHits.includes(rc)) removedColumnHits.push(rc);
@@ -643,6 +759,7 @@ export async function importPmiExcelFile(
     extraColumns,
     removedColumnHits,
     locationMapped: anyLocationMapped,
+    footerRowsSkipped,
     rows,
   };
 }

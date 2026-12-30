@@ -412,11 +412,27 @@ export async function generatePmiReportPdf(stream: Writable, reportId: string): 
       return;
     }
     group.rows.forEach((row, ri) => {
+      // ── Description WRAPPING (client request): the Description cell
+      //    wraps every line INSIDE its own cell and the row grows to fit
+      //    the wrapped lines — the complete text is preserved, never
+      //    truncated, never overlapping the neighbouring rows or columns.
+      //    Row height = the wrapped text height + vertical padding, at
+      //    least the standard row height (single-line rows keep the
+      //    original layout). The font size is NOT reduced to force text
+      //    onto one line. ──
+      const DESC_PAD_X = 3; // horizontal padding inside the Description cell
+      const DESC_PAD_Y = 3; // vertical padding above / below wrapped lines
+      doc.font(FONT_REGULAR).fontSize(SZ_TABLE);
+      const descInnerW = descW - 2 * DESC_PAD_X;
+      const descTextH =
+        showDesc && row.description.trim() !== ""
+          ? doc.heightOfString(row.description, { width: descInnerW, lineGap: 1 })
+          : 0;
+      const h = showDesc ? Math.max(ROW_H, descTextH + 2 * DESC_PAD_Y) : ROW_H;
       // Paginate: a row that would cross the page ceiling moves to a fresh
       // page (shared header + group heading + column header repeated).
-      if (y + ROW_H > PAGE_MAX_Y) startFreshPage();
+      if (y + h > PAGE_MAX_Y) startFreshPage();
       let x = MARGIN;
-      const h = ROW_H;
       const cell = (txt: string, w: number, align: "center" | "left" = "center"): void => {
         doc.font(FONT_REGULAR).fontSize(SZ_TABLE).fillColor("#000");
         doc.text(txt, x + (align === "left" ? 2 : 0), y + (h - SZ_TABLE - 1.5) / 2, {
@@ -432,7 +448,25 @@ export async function generatePmiReportPdf(stream: Writable, reportId: string): 
       cell(String(ri + 1), slW);
       cell(row.jobNo, jobW);
       if (showHeat) cell(row.heatNo, heatW);
-      if (showDesc) cell(row.description, descW, "left");
+      if (showDesc) {
+        // Description — WRAPPED: every line stays inside this cell's
+        // boundaries; the row height was sized to the wrapped text so
+        // nothing overlaps adjacent rows or columns. A one-line cell is
+        // centred exactly as before; a wrapped block is top-aligned with
+        // even, readable line spacing.
+        doc.font(FONT_REGULAR).fontSize(SZ_TABLE).fillColor("#000");
+        if (row.description.trim() !== "") {
+          const descFitsMinRow = descTextH + 2 * DESC_PAD_Y <= ROW_H;
+          doc.text(row.description, x + DESC_PAD_X, descFitsMinRow ? y + (ROW_H - SZ_TABLE - 1.5) / 2 : y + DESC_PAD_Y, {
+            width: descInnerW,
+            align: "left",
+            lineBreak: true,
+            lineGap: 1,
+          });
+        }
+        stroke(x, y, descW, h);
+        x += descW;
+      }
       for (let i = 0; i < group.activeElements.length; i++) {
         cell(row.values[group.activeElements[i]] ?? "", elemW);
       }

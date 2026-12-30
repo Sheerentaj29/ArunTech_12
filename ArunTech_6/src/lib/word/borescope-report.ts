@@ -428,32 +428,64 @@ export async function generateBorescopeReportWord(reportId: string): Promise<Buf
         .map((s) => (s ?? "").trim())
         .filter(Boolean)
         .join(" · ");
-      const infoRows: Array<[string, string]> = [
-        ["Report No.", dash(report.reportNumber)],
-        ["Date", fmtReportDateDMY(report.inspectionDate)],
-        ["Client", dash(report.client.name)],
-        ["Plant Location", dash(plantLocation)],
-        ["Equipment No.", dash(state.tubeDetails.equipmentNo)],
-        ["Equipment Description", dash(state.tubeDetails.equipmentDescription)],
-      ];
-      const labelWpt = COVER.labelW;
-      const labelW = ptToTwip(labelWpt);
-      const valueW = CONTENT_W_TW - labelW;
-      const rowsSpec: RowSpec[] = infoRows.map(([l, v]) => {
-        const lines = Math.max(
-          wrapLinesPt(l, labelWpt - 2 * TABLE.cellPad, FONTS.table, true).length,
-          wrapLinesPt(v, usableWPt - labelWpt - 2 * TABLE.cellPad, FONTS.table).length,
-        );
-        const h = Math.max(COVER.rowH, lines * FONTS.cellLineH + 2 * TABLE.cellPad);
-        return {
-          exactHeightTwip: ptToTwip(h),
-          cells: [
-            textParCell(l, { wTwip: labelW, fill: "F1F4F9", bold: true }),
-            textParCell(v, { wTwip: valueW }),
+      // CLIENT LAYOUT CORRECTION (2026-12-30, second pass) — same as the
+      // PDF cover: the six key details print as a 4-COLUMN × 3-ROW table,
+      // two label|value pairs per row, columns aligned across all rows —
+      //   Row 1: Report No. | <value> | Date | <value>
+      //   Row 2: Client | <value> | Plant Location | <value>
+      //   Row 3: Equipment No. | <value> | Equipment Description | <value>
+      // Column widths sized for the longer values (Client, Equipment
+      // Description); long values wrap inside their own cells and row
+      // heights adjust automatically. Values keep their existing sources,
+      // so the filling form, the review screen and both exports stay in
+      // step.
+      {
+        // Column widths (pt): label1 | value1 | label2 | value2 — value2 is
+        // the widest so long Equipment Description values wrap readably.
+        const colL1pt = 100;
+        const colV1pt = 135;
+        const colL2pt = 105;
+        const colV2pt = usableWPt - colL1pt - colV1pt - colL2pt;
+        const colWidthsPt = [colL1pt, colV1pt, colL2pt, colV2pt];
+        const gridRows: Array<Array<[string, string]>> = [
+          [
+            ["Report No.", dash(report.reportNumber)],
+            ["Date", fmtReportDateDMY(report.inspectionDate)],
           ],
-        };
-      });
-      body.push({ kind: "table", colWidths: [labelW, valueW], rows: keepWhole(rowsSpec), borders: "grid" });
+          [
+            ["Client", dash(report.client.name)],
+            ["Plant Location", dash(plantLocation)],
+          ],
+          [
+            ["Equipment No.", dash(state.tubeDetails.equipmentNo)],
+            ["Equipment Description", dash(state.tubeDetails.equipmentDescription)],
+          ],
+        ];
+        const rowsSpec: RowSpec[] = gridRows.map((pairs) => {
+          const lines = Math.max(
+            ...pairs.map(([l, v], p) =>
+              Math.max(
+                wrapLinesPt(l, colWidthsPt[p * 2] - 2 * TABLE.cellPad, FONTS.table, true).length,
+                wrapLinesPt(v, colWidthsPt[p * 2 + 1] - 2 * TABLE.cellPad, FONTS.table).length,
+              ),
+            ),
+          );
+          const h = Math.max(COVER.rowH, lines * FONTS.cellLineH + 2 * TABLE.cellPad);
+          return {
+            exactHeightTwip: ptToTwip(h),
+            cells: pairs.flatMap(([l, v], p) => [
+              textParCell(l, { wTwip: ptToTwip(colWidthsPt[p * 2]), fill: "F1F4F9", bold: true }),
+              textParCell(v, { wTwip: ptToTwip(colWidthsPt[p * 2 + 1]) }),
+            ]),
+          };
+        });
+        body.push({
+          kind: "table",
+          colWidths: colWidthsPt.map((w) => ptToTwip(w)),
+          rows: keepWhole(rowsSpec),
+          borders: "grid",
+        });
+      }
 
       // ── PRIMARY INSPECTION IMAGE — the dedicated primary-image location on
       // the Word cover (the PDF band's twin). ONLY an image explicitly
@@ -467,7 +499,9 @@ export async function generateBorescopeReportWord(reportId: string): Promise<Buf
         const primaryRec = photosIn("PRIMARY")[0] ?? null;
         const primaryImg = primaryRec ? await loadDocImage(primaryRec.filePath).catch(() => null) : null;
         const primaryCaption = (primaryRec?.caption ?? "").trim();
-        body.push(spacer(8));
+        // Clear, balanced spacing between the details table and this section
+        // (client layout correction, 2026-12-30).
+        body.push(spacer(18));
         const BAND_H = 238;
         const bandKids: (ParBlock | ImageBlock)[] = [
           par(
